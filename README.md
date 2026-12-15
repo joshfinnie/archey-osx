@@ -3,7 +3,7 @@ Archey for macOS
 
 A system information script for macOS. It is a single Bash script that only uses tools that ship with the system.
 
-<img src="screenshot.png" width="760" alt="archey --color printing a rainbow Apple logo beside system details such as the macOS version, uptime, CPU and memory">
+<img src="screenshot.png" width="642" alt="archey --color printing a rainbow Apple logo beside system details such as the macOS version, uptime, CPU and memory">
 
 Installation
 ------------
