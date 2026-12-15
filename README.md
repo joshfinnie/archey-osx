@@ -3,23 +3,7 @@ Archey for macOS
 
 A system information script for macOS. It is a single Bash script that only uses tools that ship with the system.
 
-```
-$ archey --offline
-
-                  ###
-                ####
-                ###                   User: josh
-       ####### ##  #######            Hostname: macbook-pro
-     ######################           Version: macOS 26.1 Tahoe
-    #####################             Kernel: Darwin 25.1.0 arm64
-    ####################              Uptime: 4 days, 13 hours
-    ####################              Shell: /bin/zsh
-    #####################             Terminal: xterm-256color ghostty
-     ######################           CPU: Apple M1 Pro
-      ####################            Memory: 16 GB
-        ################              Disk Used: 42%
-         ####     #####               Battery: 56%
-```
+<img src="screenshot.png" width="642" alt="archey --color printing a rainbow Apple logo beside system details such as the macOS version, uptime, CPU and memory">
 
 Installation
 ------------
