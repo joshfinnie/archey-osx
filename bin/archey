@@ -1,233 +1,251 @@
 #!/bin/bash
 
-# Get the command line options
+# Must stay compatible with Bash 3.2, the version that ships with macOS.
+
+readonly VERSION="0.2.0"
+readonly IP_CACHE_MINUTES=360
+
+usage() {
+  cat <<USAGE
+Archey for macOS ${VERSION}
+
+Usage: ${0##*/} [options]
+
+  -c, --color     Turn color on
+  -o, --offline   Disable the public IP address check
+  -l, --localip   Show the local IP address
+  -v, --version   Show the version
+  -h, --help      Show this help
+USAGE
+}
+
+macos_name() {
+  case "$1" in
+    27|27.*)       echo "Golden Gate" ;;
+    26|26.*)       echo "Tahoe" ;;
+    15|15.*)       echo "Sequoia" ;;
+    14|14.*)       echo "Sonoma" ;;
+    13|13.*)       echo "Ventura" ;;
+    12|12.*)       echo "Monterey" ;;
+    11|11.*)       echo "Big Sur" ;;
+    10.15|10.15.*) echo "Catalina" ;;
+    10.14|10.14.*) echo "Mojave" ;;
+    10.13|10.13.*) echo "High Sierra" ;;
+    10.12|10.12.*) echo "Sierra" ;;
+    10.11|10.11.*) echo "El Capitan" ;;
+    10.10|10.10.*) echo "Yosemite" ;;
+    10.9|10.9.*)   echo "Mavericks" ;;
+    10.8|10.8.*)   echo "Mountain Lion" ;;
+    10.7|10.7.*)   echo "Lion" ;;
+    10.6|10.6.*)   echo "Snow Leopard" ;;
+    10.5|10.5.*)   echo "Leopard" ;;
+    10.4|10.4.*)   echo "Tiger" ;;
+    10.3|10.3.*)   echo "Panther" ;;
+    10.2|10.2.*)   echo "Jaguar" ;;
+    10.1|10.1.*)   echo "Puma" ;;
+    10.0|10.0.*)   echo "Cheetah" ;;
+  esac
+}
+
+plural() {
+  if [[ "$1" -eq 1 ]]; then
+    echo "$1 $2"
+  else
+    echo "$1 $2s"
+  fi
+}
+
+get_version() {
+  local number name
+  number=$(sw_vers -productVersion)
+  name=$(macos_name "$number")
+  echo "$(sw_vers -productName) ${number}${name:+ $name}"
+}
+
+get_uptime() {
+  local booted elapsed days hours minutes
+  booted=$(sysctl -n kern.boottime | sed -E 's/^\{ sec = ([0-9]+),.*/\1/')
+  elapsed=$(( $(date +%s) - booted ))
+  days=$(( elapsed / 86400 ))
+  hours=$(( elapsed % 86400 / 3600 ))
+  minutes=$(( elapsed % 3600 / 60 ))
+
+  if (( days > 0 )); then
+    echo "$(plural "$days" day), $(plural "$hours" hour)"
+  elif (( hours > 0 )); then
+    echo "$(plural "$hours" hour), $(plural "$minutes" min)"
+  else
+    plural "$minutes" min
+  fi
+}
+
+get_cpu() {
+  sysctl -n machdep.cpu.brand_string | sed -E 's/\((R|TM)\)//g' | awk '{$1=$1; print}'
+}
+
+# APFS volumes share one container, so "total - available" is the real usage.
+# The "Used" column only covers the small, sealed system volume.
+get_disk() {
+  df -k / | awk 'NR == 2 && $2 > 0 {printf "%d%%\n", ($2 - $4) * 100 / $2}'
+}
+
+get_battery() {
+  pmset -g batt | sed -nE 's/.*InternalBattery.*[^0-9]([0-9]+%).*/\1/p' | head -n 1
+}
+
+get_local_ip() {
+  local interface
+  interface=$(route -n get default 2>/dev/null | awk '/interface:/ {print $2}')
+  if [[ -n "$interface" ]]; then
+    ifconfig "$interface" | awk '/inet / {print $2; exit}'
+  fi
+}
+
+lookup_public_ip() {
+  if [[ "$1" = 4 ]]; then
+    dig -4 @resolver4.opendns.com myip.opendns.com A +short +time=2 +tries=1 2>/dev/null |
+      grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'
+  else
+    dig -6 @resolver1.ipv6-sandbox.opendns.com myip.opendns.com AAAA +short +time=2 +tries=1 2>/dev/null |
+      grep -E '^[0-9a-fA-F]*:[0-9a-fA-F:.]+$'
+  fi
+}
+
+get_public_ip() {
+  local cache_dir cache_file address
+  cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/archey"
+  cache_file="${cache_dir}/ipv$1"
+
+  if [[ -s "$cache_file" && -n "$(find "$cache_file" -mmin "-${IP_CACHE_MINUTES}")" ]]; then
+    cat "$cache_file"
+    return
+  fi
+
+  address=$(lookup_public_ip "$1" | head -n 1)
+  if [[ -n "$address" ]]; then
+    echo "$address"
+    { mkdir -p "$cache_dir" && echo "$address" > "$cache_file"; } 2>/dev/null
+  fi
+}
+
 opt_color=f
 opt_offline=f
-for arg in "$@"
-do
-  case "${arg}" in
-    -c|--color)
-      opt_color=t
-      ;;
-    -o|--offline)
-        opt_offline=t
-        ;;
-    -l|--localip)
-		opt_localip=t
+opt_localip=f
+for arg in "$@"; do
+  case "$arg" in
+    -c|--color)   opt_color=t ;;
+    -o|--offline) opt_offline=t ;;
+    -l|--localip) opt_localip=t ;;
+    -v|--version)
+      echo "$VERSION"
+      exit 0
       ;;
     -h|--help)
-      echo "Archey OS X 0.1.2"
-      echo
-      echo "Usage: `basename "$0"` [options]"
-      echo
-      echo "  -c --color     Turn color on."
-      echo "  -o --offline   Disable the IP address check."
-      echo "  -l --localip   Show local IP adddress"
+      usage
       exit 0
       ;;
     *)
-      echo "Unknown argument: $1" 1>&2
-      echo "For help, use: $0 --help" 1>&2
+      echo "Unknown argument: ${arg}" >&2
+      echo "For help, use: ${0##*/} --help" >&2
       exit 1
       ;;
   esac
 done
 
-
-# Add a -c option to enable classic color logo
-if [[ "${opt_color}" = t ]]; then
-  RED=$(tput       setaf 1 2>/dev/null)
-  GREEN=$(tput     setaf 2 2>/dev/null)
-  YELLOW=$(tput    setaf 3 2>/dev/null)
-  BLUE=$(tput      setaf 4 2>/dev/null)
-  PURPLE=$(tput    setaf 5 2>/dev/null)
-  LRED=$(tput     setaf 203 2>/dev/null)
-  textColor=$(tput setaf 6 2>/dev/null)
-  normal=$(tput    sgr0 2>/dev/null)
+if [[ "$opt_color" = t ]]; then
+  red=$(tput setaf 1 2>/dev/null)
+  green=$(tput setaf 2 2>/dev/null)
+  yellow=$(tput setaf 3 2>/dev/null)
+  blue=$(tput setaf 4 2>/dev/null)
+  purple=$(tput setaf 5 2>/dev/null)
+  label_color=$(tput setaf 6 2>/dev/null)
+  light_red=$(tput setaf 203 2>/dev/null)
+  normal=$(tput sgr0 2>/dev/null)
 fi
 
+logo=(
+  "                  ###                 "
+  "                ####                  "
+  "                ###                   "
+  "       ####### ##  #######            "
+  "     ######################           "
+  "    #####################             "
+  "    ####################              "
+  "    ####################              "
+  "    #####################             "
+  "     ######################           "
+  "      ####################            "
+  "        ################              "
+  "         ####     #####               "
+)
+logo_colors=(
+  "$green" "$green" "$green" "$green"
+  "$yellow" "$yellow"
+  "$light_red"
+  "$red" "$red"
+  "$purple" "$purple"
+  "$blue" "$blue"
+)
 
+fields=()
+add_field() {
+  if [[ -n "$2" ]]; then
+    fields+=("${label_color}$1:${normal} $2")
+  fi
+}
 
-## Names
-user=$(whoami)
-hostname=$(hostname | sed 's/.local//g')
-
-## Version name
-versionNumber=$(sw_vers -productVersion) # Finds version number
-
-versionMajor=`echo $versionNumber | cut -d'.' -f1`
-versionMinor=`echo $versionNumber | cut -d'.' -f2`
-versionShort="${versionMajor}.${versionMinor}"
-version="$(sw_vers -productName) ${versionShort}"
-
-case $versionShort in
-    12.1)
-        versionString="Monterey"
-        ;;
-    11.6)
-        versionString="Big Sur"
-        ;;
-    10.15)
-        versionString="Catalina"
-        ;;
-    10.14)
-        versionString="Mojave"
-        ;;
-    10.13)
-        versionString="High Sierra"
-        ;;
-    10.12)
-        versionString="Sierra"
-        ;;
-    10.11)
-        versionString="El Capitan"
-        ;;
-    10.10)
-        versionString="Yosemite"
-        ;;
-    10.9)
-        versionString="Mavericks"
-        ;;
-    10.8)
-        versionString="Mountain Lion"
-        ;;
-    10.7)
-        versionString="Lion"
-        ;;
-    10.6)
-        versionString="Snow Leopard"
-        ;;
-    10.5)
-        versionString="Leopard"
-        ;;
-    10.4)
-        versionString="Tiger"
-        ;;
-    10.3)
-        versionString="Panther"
-        ;;
-    10.2)
-        versionString="Jaguar"
-        ;;
-    10.1)
-        versionString="Puma"
-        ;;
-    10.0)
-        versionString="Cheetah"
-        ;;
-esac
-
-## Kernal
-kernel=$(uname)
-
-## Uptime
-uptime=$(uptime | sed 's/.*up \([^,]*\), .*/\1/')
-
-## Shell
-shell="$SHELL"
-
-## Terminal
-terminal="$TERM ${TERM_PROGRAM//_/ }"
-
-## CPU Type
-# removes (R) and (TM) from the CPU name so it fits in a standard 80 window
-cpu=$(echo "$(sysctl -n machdep.cpu.brand_string)" | awk '$1=$1' | sed 's/([A-Z]\{1,2\})//g')
-
-## Memory Amount
-ram="$(( $(sysctl -n hw.memsize) / 1024 ** 3  )) GB"
-
-## Disk usage
-diskspace=`df | head -2 | tail -1 | awk '{print $2}'`
-diskavailable=`df | head -2 | tail -1 | awk '{print $4}'`
-disk="$(( ($diskspace-$diskavailable)*100/$diskspace ))%"
-
-## Battery
-battery=$(ioreg -c AppleSmartBattery -r | awk '$1~/Capacity/{c[$1]=$3} END{OFMT="%.2f%"; max=c["\"MaxCapacity\""]; if (max>0) { print 100*c["\"CurrentCapacity\""]/max;} }')
-
-# IPv4 and IPv6 address detection
-if [[ "${opt_offline}" = f ]]; then
-    ipfile4="${HOME}/.archey-ipv4"
-    ipfile6="${HOME}/.archey-ipv6"
-    if [ -a "$ipfile4" ] && test `find "$ipfile4" -mmin -360`; then
-        while read -r line; do
-            V4="$line"
-        done < "$ipfile4"
-    else
-        if V4=$(dig @resolver4.opendns.com myip.opendns.com +short -4 2>/dev/null); then
-            echo $V4 > "$ipfile4"
-        fi
-    fi
-    if [ -a "$ipfile6" ] && test `find "$ipfile6" -mmin -360`; then
-        while read -r line; do
-            V6="$line"
-        done < "$ipfile6"
-    else
-        if V6=$(dig @resolver1.ipv6-sandbox.opendns.com AAAA myip.opendns.com +short -6 2>/dev/null); then
-            echo $V6 > "$ipfile6"
-        fi
-    fi
+if [[ "$opt_offline" = f ]]; then
+  exec 3< <(get_public_ip 4) 4< <(get_public_ip 6)
 fi
 
-if [[ "${opt_localip}" = t ]]; then
-	# Get the interface used for the default route
-	activeadapter=$(route -n get 0.0.0.0 | awk '/interface: / {print $2}')
-	# Now get the IP address assigned to that interface
-	localip=$(ifconfig ${activeadapter} | awk '/inet / {print $2}')
+host=$(hostname)
+terminal_program="${TERM_PROGRAM//_/ }"
+
+add_field "User" "$(whoami)"
+add_field "Hostname" "${host%.local}"
+add_field "Version" "$(get_version)"
+add_field "Kernel" "$(uname -srm)"
+add_field "Uptime" "$(get_uptime)"
+add_field "Shell" "$SHELL"
+add_field "Terminal" "${TERM}${terminal_program:+ $terminal_program}"
+add_field "CPU" "$(get_cpu)"
+add_field "Memory" "$(( $(sysctl -n hw.memsize) / 1024 ** 3 )) GB"
+add_field "Disk Used" "$(get_disk)"
+add_field "Battery" "$(get_battery)"
+
+if [[ "$opt_offline" = f ]]; then
+  read -r public_ipv4 <&3
+  read -r public_ipv6 <&4
+  exec 3<&- 4<&-
+  add_field "Public IPv4" "$public_ipv4"
+  add_field "Public IPv6" "$public_ipv6"
 fi
 
-
-## Output
-fieldlist[${#fieldlist[@]}]="${textColor}User:${normal} ${user}${normal}"
-fieldlist[${#fieldlist[@]}]="${textColor}Hostname:${normal} ${hostname}${normal}"
-fieldlist[${#fieldlist[@]}]="${textColor}Version:${normal} ${version} ${versionString}${normal}"
-fieldlist[${#fieldlist[@]}]="${textColor}Kernel:${normal} ${kernel}${normal}"
-fieldlist[${#fieldlist[@]}]="${textColor}Uptime:${normal} ${uptime}${normal}"
-fieldlist[${#fieldlist[@]}]="${textColor}Shell:${normal} ${shell}${normal}"
-# Hide terminal if there are too many lines
-if [[ ! -z $battery ]] && [ "${opt_offline}" = f ] && [ -z "$V6" ]; then
-fieldlist[${#fieldlist[@]}]="${textColor}Terminal:${normal} ${terminal}${normal}"
-fi
-fieldlist[${#fieldlist[@]}]="${textColor}CPU:${normal} ${cpu}${normal}"
-fieldlist[${#fieldlist[@]}]="${textColor}Memory:${normal} ${ram}${normal}"
-fieldlist[${#fieldlist[@]}]="${textColor}Disk Used:${normal} ${disk}${normal}"
-if [[ ! -z $battery ]]; then
-    fieldlist[${#fieldlist[@]}]="${textColor}Battery:${normal} ${battery}%${normal}"
-fi
-# Texts had to be shortend to fit in 80 window
-if [ "${opt_offline}" = f ]; then
-    if [ ! -z "$V4" ]; then
-      fieldlist[${#fieldlist[@]}]="${textColor}Public IPv4:${normal} ${V4}${normal}"
-    fi
-    if [ ! -z "$V6" ]; then
-      fieldlist[${#fieldlist[@]}]="${textColor}Public IPv6:${normal} ${V6}${normal}"
-    fi
-fi
-if [ "${opt_localip}" = t ]; then
-	fieldlist[${#fieldlist[@]}]="${textColor}Local IPv4:${normal} ${localip}${normal}"
+if [[ "$opt_localip" = t ]]; then
+  add_field "Local IPv4" "$(get_local_ip)"
 fi
 
-## Shift elements to fill the image from the bottom
-if [ ${#fieldlist[@]} -lt 13 ]; then
-    shiftnum=$(( 13-${#fieldlist[@]} ))
-    for i in $(seq 1 $shiftnum); do
-        fieldlist=("" "${fieldlist[@]}")
-    done
+# Align the last field with the bottom of the logo. When there are more fields
+# than logo rows, the extra fields start above it.
+rows=${#logo[@]}
+if (( ${#fields[@]} > rows )); then
+  rows=${#fields[@]}
 fi
+logo_offset=$(( rows - ${#logo[@]} ))
+field_offset=$(( rows - ${#fields[@]} ))
 
-## Print
-echo -e "
-${GREEN#}                  ###                 ${fieldlist[0]}
-${GREEN#}                ####                  ${fieldlist[1]}
-${GREEN#}                ###                   ${fieldlist[2]}
-${GREEN#}       ####### ##  #######            ${fieldlist[3]}
-${YELLOW}     ######################           ${fieldlist[4]}
-${YELLOW}    #####################             ${fieldlist[5]}
-${LRED# }    ####################              ${fieldlist[6]}
-${RED#  }    ####################              ${fieldlist[7]}
-${RED#  }    #####################             ${fieldlist[8]}
-${PURPLE}     ######################           ${fieldlist[9]}
-${PURPLE}      ####################            ${fieldlist[10]}
-${BLUE# }        ################              ${fieldlist[11]}
-${BLUE# }         ####     #####               ${fieldlist[12]}
-"
-tput sgr0
+echo
+for (( row = 0; row < rows; row++ )); do
+  art=""
+  art_color=""
+  field=""
+  if (( row >= logo_offset )); then
+    art="${logo[row - logo_offset]}"
+    art_color="${logo_colors[row - logo_offset]}"
+  fi
+  if (( row >= field_offset )); then
+    field="${fields[row - field_offset]}"
+  fi
+  printf '%s%-38s%s%s\n' "$art_color" "$art" "$normal" "$field"
+done
+echo
