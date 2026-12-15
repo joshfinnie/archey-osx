@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Lint
+        run: |
+          command -v shellcheck || brew install shellcheck
+          shellcheck bin/archey test/archey_test.sh
+      - name: Test
+        run: test/archey_test.sh
+      - name: Run on real hardware
+        run: bin/archey --color --localip
+        env:
+          TERM: xterm-256color
